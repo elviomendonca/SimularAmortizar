@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <title>Simulador Financeiro Universal - Estratégia de Abate</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; margin: 20px; background-color: #f0f2f5; color: #333; }
+        .container { max-width: 1250px; margin: auto; background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        
+        .input-row { display: flex; gap: 20px; margin-bottom: 15px; flex-wrap: wrap; }
+        .input-group { display: flex; align-items: center; gap: 10px; }
+        .input-group label { font-weight: 600; white-space: nowrap; }
+        .input-group input, .input-group select { padding: 8px; border: 1px solid #ccc; border-radius: 5px; width: 140px; text-align: right; }
+        .input-group select { width: 220px; text-align: left; }
+        
+        .opcional-header { font-size: 0.9em; color: #666; font-style: italic; margin: 15px 0 5px 0; border-top: 1px solid #eee; padding-top: 10px; }
+
+        .actions { margin: 20px 0; display: flex; gap: 10px; }
+        button { padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; transition: 0.3s; }
+        .btn-calc { background-color: #28a745; color: white; }
+        .btn-export { background-color: #6c757d; color: white; }
+
+        .chart-container { height: 400px; margin-bottom: 30px; }
+
+        .resumo { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 20px; text-align: center; border: 1px solid #ddd; }
+        .resumo div span { display: block; font-size: 1.1em; font-weight: bold; color: #007bff; margin-top: 5px; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: right; }
+        th { background-color: #343a40; color: white; text-align: center; }
+        .col-amortizacao { text-align: center !important; background-color: #495057; }
+        .sub-th { background-color: #6c757d; font-size: 10px; }
+        
+        .editable-input { width: 85px; text-align: right; border: 1px solid #007bff; border-radius: 3px; padding: 4px; }
+        
+        @media print { 
+            .actions, .input-row, .opcional-header { display: none !important; }
+            .editable-input { border: none !important; background: transparent; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Simulador de Amortização Universal</h2>
+
+    <div class="input-row">
+        <div class="input-group"><label>Empréstimo:</label><input type="number" id="valor" value="150000"></div>
+        <div class="input-group"><label>Taxa Anual Inicial (%):</label><input type="number" id="taxa" step="0.01" value="3.50"></div>
+        <div class="input-group"><label>Prazo (meses):</label><input type="number" id="prazo" value="360"></div>
+    </div>
+
+    <div class="opcional-header">Configurações de Amortização Extra:</div>
+    <div class="input-row">
+        <div class="input-group"><label>Valor Recorrente:</label><input type="number" id="recorrente" value="0"></div>
+        <div class="input-group">
+            <label>Frequência:</label>
+            <select id="frequencia">
+                <option value="1">Mensal</option>
+                <option value="3">Trimestral</option>
+                <option value="6">Semestral</option>
+                <option value="12">Anual</option>
+            </select>
+        </div>
+        <div class="input-group">
+            <label>Estratégia:</label>
+            <select id="estrategia">
+                <option value="prazo">Manter Prestação (Abater Prazo)</option>
+                <option value="prestacao">Reduzir Prestação (Manter Prazo)</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="actions">
+        <button class="btn-calc" onclick="iniciarSimulacao()">Calcular Simulação</button>
+        <button class="btn-export" onclick="window.print()">Exportar PDF</button>
+    </div>
+
+    <div id="resultadoArea" style="display:none;">
+        <div class="chart-container"><canvas id="graficoComparativo"></canvas></div>
+        <div class="resumo" id="resumoDiv"></div>
+        <table>
+            <thead>
+                <tr>
+                    <th rowspan="2">Mês</th>
+                    <th rowspan="2">Taxa (%)</th>
+                    <th rowspan="2">Prestação</th>
+                    <th rowspan="2">Juros</th>
+                    <th colspan="3" class="col-amortizacao">Amortização</th>
+                    <th rowspan="2">Saldo Devedor</th>
+                </tr>
+                <tr class="sub-th">
+                    <th style="text-align:center">Planeada</th>
+                    <th style="text-align:center">Recorrente</th>
+                    <th style="text-align:center">Pontual</th>
+                </tr>
+            </thead>
+            <tbody id="corpoTabela"></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+let extrasPontuais = {};
+let taxasManuais = {};
+let chartInstance = null;
+
+function formatNum(val) {
+    return new Intl.NumberFormat('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val);
+}
+
+function iniciarSimulacao() {
+    taxasManuais = {}; 
+    const tBase = parseFloat(document.getElementById('taxa').value) || 0;
+    const n = parseInt(document.getElementById('prazo').value) || 0;
+    for(let i=1; i<=n; i++) { taxasManuais[i] = tBase; }
+    calcularTudo();
+}
+
+function calcularTudo() {
+    const pv = parseFloat(document.getElementById('valor').value) || 0;
+    const n = parseInt(document.getElementById('prazo').value) || 0;
+    const extraRec = parseFloat(document.getElementById('recorrente').value) || 0;
+    const freq = parseInt(document.getElementById('frequencia').value);
+    const est = document.getElementById('estrategia').value;
+
+    let d1 = simular(pv, n, 0, 0, {}, 'prazo'); 
+    let d2 = simular(pv, n, extraRec, freq, {}, est);
+    let d3 = simular(pv, n, extraRec, freq, extrasPontuais, est);
+
+    renderizarResumo(d1, d3, n, pv);
+    renderizarTabela(d3);
+    renderizarGrafico(n, d1.saldosGrafico, d2.saldosGrafico, d3.saldosGrafico);
+    document.getElementById('resultadoArea').style.display = 'block';
+}
+
+function simular(pv, nTotal, rec, freq, pontuais, estrategia) {
+    let saldo = pv;
+    let jurosTotal = 0;
+    let saldosGrafico = [{x: 0, y: pv}];
+    let historico = [];
+    
+    let taxaInicial = parseFloat(document.getElementById('taxa').value);
+    let iInic = (taxaInicial / 100) / 12;
+    let pmtOriginal = (pv * iInic) / (1 - Math.pow(1 + iInic, -nTotal));
+    let pmtVigor = pmtOriginal;
+    let taxaAnterior = taxaInicial;
+
+    for (let m = 1; m <= nTotal; m++) {
+        if (saldo <= 0.001) break;
+
+        let taxaAnual = taxasManuais[m] || taxaInicial;
+        let i = (taxaAnual / 100) / 12;
+        let mesesRest = nTotal - m + 1;
+
+        // SE mudar a taxa OU se a estratégia for reduzir prestação, recalculamos o PMT
+        if (taxaAnual !== taxaAnterior || estrategia === 'prestacao') {
+            pmtVigor = (saldo * i) / (1 - Math.pow(1 + i, -mesesRest));
+            taxaAnterior = taxaAnual;
+        } 
+        // SE estratégia for abater no prazo, mantemos a prestação alta mesmo que saldo baixe
+        else if (estrategia === 'prazo') {
+            // Ajustamos a prestação apenas se a taxa subir para garantir que cobre os juros
+            let pmtMinima = (saldo * i) / (1 - Math.pow(1 + i, -mesesRest));
+            pmtVigor = Math.max(pmtVigor, pmtMinima);
+        }
+
+        let jurosM = saldo * i;
+        let amortPlan = pmtVigor - jurosM;
+        let amortRec = (m % freq === 0) ? rec : 0;
+        let amortPont = pontuais[m] || 0;
+        
+        let totalAbatido = amortPlan + amortRec + amortPont;
+        if (totalAbatido > saldo) totalAbatido = saldo;
+
+        saldo -= totalAbatido;
+        jurosTotal += jurosM;
+        
+        historico.push({ m, taxaAnual, pmt: pmtVigor, jurosM, amortPlan, amortRec, amortPont, saldoFinal: saldo });
+        saldosGrafico.push({x: m, y: Math.max(0, saldo)});
+    }
+    return { saldosGrafico, jurosTotal, meses: historico.length, historico };
+}
+
+function renderizarTabela(dados) {
+    const tbody = document.getElementById('corpoTabela');
+    tbody.innerHTML = dados.historico.map(h => `
+        <tr>
+            <td>${h.m}</td>
+            <td><input type="number" step="0.01" class="editable-input" value="${h.taxaAnual.toFixed(2)}" onchange="atualizarTaxa(${h.m}, this.value)"></td>
+            <td>${formatNum(h.pmt)}</td>
+            <td>${formatNum(h.jurosM)}</td>
+            <td>${formatNum(h.amortPlan)}</td>
+            <td style="color:green">${formatNum(h.amortRec)}</td>
+            <td><input type="number" class="editable-input" value="${h.amortPont}" onchange="atualizarPontual(${h.m}, this.value)"></td>
+            <td style="font-weight:bold">${formatNum(Math.max(0, h.saldoFinal))}</td>
+        </tr>
+    `).join('');
+}
+
+function renderizarResumo(c1, c3, nMax, pv) {
+    document.getElementById('resumoDiv').innerHTML = `
+        <div>Custo Total<span>${formatNum(pv + c3.jurosTotal)}</span></div>
+        <div>Total Juros<span>${formatNum(c3.jurosTotal)}</span></div>
+        <div>Juros Poupados<span style="color:green">${formatNum(Math.max(0, c1.jurosTotal - c3.jurosTotal))}</span></div>
+        <div>Prazo Real<span>${c3.meses} meses</span></div>
+        <div>Tempo Poupado<span style="color:green">${nMax - c3.meses} meses</span></div>
+    `;
+}
+
+function renderizarGrafico(n, s1, s2, s3) {
+    const ctx = document.getElementById('graficoComparativo').getContext('2d');
+    if (chartInstance) chartInstance.destroy();
+    chartInstance = new Chart(ctx, {
+        type: 'line',
+        data: {
+            datasets: [
+                { label: 'Plano Base', data: s1, borderColor: '#ff6384', borderWidth: 2, fill: false, pointRadius: 0 },
+                { label: '+ Recorrente', data: s2, borderColor: '#36a2eb', borderWidth: 2, fill: false, pointRadius: 0 },
+                { label: 'Cenário Real', data: s3, borderColor: '#4bc0c0', borderWidth: 3, fill: true, backgroundColor: 'rgba(75, 192, 192, 0.1)', pointRadius: 0 }
+            ]
+        },
+        options: { 
+            responsive: true, maintainAspectRatio: false,
+            scales: { 
+                x: { type: 'linear', min: 0, max: n, title: { display: true, text: 'Meses' } },
+                y: { ticks: { callback: (v) => formatNum(v) } }
+            }
+        }
+    });
+}
+
+function atualizarTaxa(mes, valor) {
+    let nt = parseFloat(valor);
+    const n = parseInt(document.getElementById('prazo').value);
+    for(let i = mes; i <= n; i++) { taxasManuais[i] = nt; }
+    calcularTudo();
+}
+
+function atualizarPontual(mes, valor) {
+    extrasPontuais[mes] = parseFloat(valor) || 0;
+    calcularTudo();
+}
+</script>
+</body>
+</html>
